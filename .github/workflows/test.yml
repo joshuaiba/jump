@@ -1,0 +1,27 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Python that ships with macOS (3.9), which is what most people will run.
+          - {os: macos-latest, python: /usr/bin/python3}
+          - {os: ubuntu-latest, python: python3, version: "3.9"}
+          - {os: ubuntu-latest, python: python3, version: "3.x"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        if: matrix.version
+        with:
+          python-version: ${{ matrix.version }}
+      - run: ${{ matrix.python }} --version
+      - run: ${{ matrix.python }} test_jump.py -v
