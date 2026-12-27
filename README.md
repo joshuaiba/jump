@@ -44,7 +44,13 @@ To speak a job, make a Mac Shortcut: "Dictate Text", then "Run Shell Script" wit
 
 ## Settings
 
-`~/.jump/config.json` sets who plans, builds and reviews, which models they use, and how many run at once. If an agent hits its plan limit, the next one takes over.
+`~/.jump/config.json` sets who plans, builds and reviews, which models they use, and how many run at once. It starts empty: add only what you want to change from `DEFAULT_CONFIG` at the top of [`jump`](jump).
+
+```
+{"max_parallel": 2, "models": {"claude": {"build": "sonnet"}}}
+```
+
+If an agent hits its plan limit, the next one takes over.
 
 ## Before you use it
 

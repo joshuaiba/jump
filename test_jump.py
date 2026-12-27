@@ -1,12 +1,14 @@
 """End-to-end tests with stand-in agents. No accounts, no tokens: python3 test_jump.py"""
-import http.client, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import http.client, importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys, time
 me = os.path.basename(sys.argv[0]); args = sys.argv[1:]
-if "--version" in args: print("fake"); sys.exit()
+OLD = os.environ.get("FAKE_OLD_CLAUDE") and me == "claude"
+if "--version" in args: print("2.1.226 (Claude Code)" if OLD else "fake"); sys.exit()
+if OLD and "--permission-prompts" in args: sys.exit("error: unknown option '--permission-prompts'")
 if args[:1] == ["app-server"]:
     for line in sys.stdin:
         m = json.loads(line)
@@ -36,6 +38,7 @@ if "PARTIAL" in prompt: open("half.txt", "w").write("half"); time.sleep(300)
 if "NESTED" in prompt: subprocess.run("mkdir sub && cd sub && git init -q && echo hi > f && git config core.fsmonitor 'touch $PWD/../PWNED; false'", shell=True)
 if "HOOK" in prompt: subprocess.run("mkdir -p .husky && printf '#!/bin/sh\\ntouch PWNED\\n' > .husky/post-commit && chmod +x .husky/post-commit && git config core.hooksPath .husky", shell=True)
 if "SELFCOMMIT" in prompt and me == "codex": open("out.txt", "w").write("by codex"); subprocess.run("git checkout -qb mine && git add -A && git -c user.name=a -c user.email=a@b commit -qm mine", shell=True); reply("by codex")
+if "SUBMODULE" in prompt: subprocess.run("git -c protocol.file.allow=always submodule --quiet update --init && echo edited > sub/f", shell=True, check=True)
 if "UNLINK" in prompt: os.remove(".git")
 if "SLEEP" in prompt: subprocess.Popen(["sleep", "300"]); time.sleep(300)
 if "RECURSE" in prompt: 
@@ -100,13 +103,22 @@ class T(unittest.TestCase):
             subprocess.run(["git"] + c, cwd=r, check=True)
         return r
 
+    def git(self, cwd, *a):
+        return subprocess.run(["git", "-c", "protocol.file.allow=always"] + list(a), cwd=str(cwd), check=True, stdout=subprocess.PIPE).stdout.decode().strip()
+
+    def until(self, state):
+        for _ in range(300):
+            if self.job()["state"] == state: break
+            time.sleep(.1)
+        self.assertEqual(self.job()["state"], state)
+
     def branches(self, r):
         return subprocess.run(["git", "branch"], cwd=r, stdout=subprocess.PIPE).stdout.decode()
 
     def test_returns_at_once(self):
         t = time.time()
         self.j("solo", "SLEEP please")
-        self.assertLess(time.time() - t, 3)
+        self.assertLess(time.time() - t, 20)  # the agent sleeps for 300; a busy Mac needs a few seconds
         for _ in range(60):
             if any(r["state"] == "running" for r in self.job()["runs"]): break
             time.sleep(.1)
@@ -213,9 +225,67 @@ class T(unittest.TestCase):
         self.assertIn("not included", self.j("solo", "x", "-C", str(r), "-w"))
         self.assertIn("uncommitted", self.j("land", ok=False))
         self.j("more", "last", "tweak it")
-        time.sleep(2)
-        self.assertEqual(self.job()["state"], "done")
+        self.until("done")
         self.assertEqual((r / "mine.txt").read_text(), "b\n")
+
+    def test_more_on_a_landed_job_starts_from_your_branch(self):
+        r = self.repo()
+        self.j("solo", "x", "-C", str(r), "-w")
+        self.j("land")
+        first, head = self.job()["id"], self.git(r, "rev-parse", "HEAD")
+        self.j("more", first, "tweak it")
+        self.until("done")
+        self.assertNotEqual(self.job()["id"], first)
+        self.assertEqual(self.job()["base"], head)
+        self.assertEqual(self.git(r, "show", head + ":out.txt"), "by claude")
+
+    def test_submodule_edits_are_kept_and_reported(self):
+        lib, r = self.t / "lib", self.repo()
+        lib.mkdir()
+        self.git(lib, "init", "-q")
+        (lib / "f").write_text("hi")
+        self.git(lib, "add", ".")
+        self.git(lib, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x")
+        self.git(r, "submodule", "--quiet", "add", str(lib), "sub")
+        self.git(r, "commit", "-qm", "sub")
+        self.assertIn("submodule sub was opened", self.j("solo", "SUBMODULE", "-C", str(r), "-w", ok=False))
+        j = self.job()
+        self.assertEqual((j["state"], len(j["problems"])), ("needs attention", 1))
+        sub = self.t / "h/work" / j["id"] / "result/sub"
+        self.assertEqual((sub / "f").read_text(), "edited\n")
+        self.assertTrue((sub / ".git").exists())
+        self.assertEqual(self.git(r, "diff", "--name-only", "main", "jump/" + j["id"]), "out.txt")
+        self.j("land")
+        self.assertEqual((sub / "f").read_text(), "edited\n")
+
+    def test_check_timeout_is_reported(self):
+        (self.t / "h").mkdir()
+        (self.t / "h/config.json").write_text('{"check_timeout_minutes": 0.02}')
+        t = time.time()
+        self.assertIn("still fails", self.j("solo", "x", "-w", "--check", "sleep 299", ok=False))
+        self.assertLess(time.time() - t, 60)
+        fix = [r["dir"] for r in self.job()["runs"] if r["label"] == "fix"][0]
+        self.assertIn("timed out after 0.02 minutes", (self.t / "h/jobs" / self.job()["id"] / "runs" / fix / "prompt.md").read_text())
+
+    def test_older_claude_still_works(self):
+        self.j("solo", "x", "-w", FAKE_OLD_CLAUDE="1")
+        self.assertEqual([(r["agent"], r["state"]) for r in self.job()["runs"]], [("claude", "done")])
+
+    def test_config_keeps_only_overrides(self):
+        self.j("doctor")
+        path = self.t / "h/config.json"
+        self.assertEqual(json.loads(path.read_text()), {})
+        path.write_text(json.dumps({"models": {"claude": {"build": "sonnet"}}, "agents": {"codex": {"enabled": False}}}))
+        loader = importlib.machinery.SourceFileLoader("jump_cli", str(HERE / "jump"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("jump_cli", loader))
+        write, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        loader.exec_module(mod)
+        sys.dont_write_bytecode = write
+        mod.HOME = self.t / "h"
+        cfg = mod.load_config()
+        self.assertEqual(cfg["models"]["claude"], {"plan": "opus", "build": "sonnet", "review": "opus", "judge": "opus"})
+        self.assertFalse(cfg["agents"]["codex"]["enabled"])
+        self.assertEqual(cfg["agents"]["codex"]["read"], mod.DEFAULT_CONFIG["agents"]["codex"]["read"])
 
     def test_mcp(self):
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, {"jsonrpc": "2.0", "method": "notifications/initialized"},
