@@ -13,7 +13,7 @@ jobs:
         include:
           # The Python that ships with macOS (3.9), which is what most people will run.
           - {os: macos-latest, python: /usr/bin/python3}
-          - {os: ubuntu-latest, python: python3, version: "3.9"}
+          - {os: ubuntu-24.04, python: python3, version: "3.9"}  # newer images have no 3.9
           - {os: ubuntu-latest, python: python3, version: "3.x"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
