@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jump</title>
+<style>
+:root{color-scheme:dark light;--bg:#101211;--panel:#181b19;--line:#2b302d;--ink:#eceeea;--dim:#98a09a;--accent:#ff7a3d;--on:#1a0d05;--ok:#7fc79a;--bad:#ff8d85;
+--mono:ui-monospace,"SF Mono",Menlo,monospace}
+@media (prefers-color-scheme:light){:root{--bg:#f3f4f1;--panel:#fff;--line:#d9dcd6;--ink:#191c1a;--dim:#5d655f;--accent:#c4470f;--on:#fff;--ok:#1f7a45;--bad:#b3261e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,sans-serif}
+button,select,input,textarea{font:inherit;color:inherit}
+textarea:focus-visible{outline:0}
+:focus-visible:not(textarea){outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1180px;margin:0 auto;padding:20px}
+header{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;margin-bottom:14px}
+h1{font-size:20px;margin:0;letter-spacing:-.01em}
+#agents{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--dim)}
+#agents b{font-weight:600;color:var(--ink)}
+#agents .off b{color:var(--dim);font-weight:400;text-decoration:line-through}
+form{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+form:focus-within{border-color:var(--accent)}
+textarea{width:100%;min-height:92px;resize:vertical;background:none;border:0;outline:0;font-size:18px;line-height:1.45}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;border-top:1px solid var(--line);padding-top:12px}
+label{font-size:12px;color:var(--dim);display:grid;gap:3px}
+.grow{flex:1 1 200px}
+select,input{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:100%;font-size:14px}
+button{border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:8px 14px;cursor:pointer;font-size:14px}
+button.go{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:650;padding:9px 22px}
+button:disabled{opacity:.5;cursor:default}
+#msg{min-height:22px;margin:8px 2px;font-size:14px;color:var(--dim)}
+#msg.bad{color:var(--bad)}
+main{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px}
+#jobs{display:grid;gap:2px;align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
+.job{text-align:left;border:0;background:none;border-radius:8px;padding:9px 10px;width:100%;display:block}
+.job:hover,.job[aria-current=true]{background:var(--panel)}
+.job span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{font-size:13px;color:var(--dim)}
+.done{color:var(--ok)}.failed,.attention{color:var(--bad)}.running,.starting{color:var(--accent)}
+#detail h2{font-size:18px;margin:4px 0 2px;overflow-wrap:anywhere}
+.acts{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}
+.run{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:2px 12px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.run .now{grid-column:2/4;font:12px/1.45 var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.num{font-variant-numeric:tabular-nums;color:var(--dim);font-size:13px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 system-ui,-apple-system,sans-serif;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0}
+code{font:13px var(--mono);overflow-wrap:anywhere}
+@media (max-width:800px){main{grid-template-columns:minmax(0,1fr)}.wrap{padding:16px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>Jump</h1><div id="agents"></div></header>
+<form id="f">
+  <textarea id="prompt" aria-label="What to build" placeholder="Say or type what you want built. Command-Return launches it." autofocus></textarea>
+  <div class="row">
+    <label>How
+      <select id="mode">
+        <option value="build">Build: split it up</option>
+        <option value="race">Race: best one wins</option>
+        <option value="solo">Solo: one agent</option>
+        <option value="ask">Ask: answers only</option>
+      </select></label>
+    <label class="grow">Repo (empty makes a new project)<input id="repo" list="repos" placeholder="~/code/my-app" spellcheck="false"></label>
+    <datalist id="repos"></datalist>
+    <label class="grow">Must pass (optional)<input id="check" placeholder="npm test" spellcheck="false"></label>
+    <button class="go" id="go">Launch</button>
+  </div>
+</form>
+<div id="msg" role="status"></div>
+<main><nav id="jobs" aria-label="Jobs"></nav><section id="detail"></section></main>
+</div>
+<script>
+const $=id=>document.getElementById(id);let sel=null,first=true,lastDetail="",lastJobs="";
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+async function api(path,body){
+  const h={"X-Jump":sessionStorage.getItem("jump")||""};if(body)h["Content-Type"]="application/json";
+  const r=await fetch(path,{method:body?"POST":"GET",headers:h,body:body&&JSON.stringify(body)});
+  const d=await r.json().catch(()=>({error:"Open this page with: jump ui"}));
+  if(!r.ok)throw Error(d.error||r.status);return d}
+const say=(t,bad)=>{$("msg").textContent=t;$("msg").className=bad?"bad":""};
+const dur=s=>s==null?"":s<60?Math.round(s)+"s":Math.floor(s/60)+"m "+Math.round(s%60)+"s";
+const cls=s=>s==="needs attention"?"attention":s;
+const live=j=>j.state==="running"||j.state==="starting";
+const k=n=>n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"k":String(n||0);
+function agents(d){
+  const box=$("agents");box.replaceChildren();
+  for(const a of d.agents){
+    const s=el("span",a.installed&&!a.cooling?"":"off");s.append(el("b","",a.name));
+    const u=a.use;let t=!a.installed?" not installed":a.cooling?" resting until "+new Date(a.cooling*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):u?" "+u.runs+" runs this week":" ready";
+    if(a.name==="codex"&&d.codex)t+=", "+Math.max(...d.codex.map(w=>w.used))+"% of the Skydive and Codex allowance used";
+    s.append(t);box.append(s)}
+}
+function list(d){
+  const key=JSON.stringify([sel,d.jobs.map(j=>[j.id,j.state,j.step])]);if(key===lastJobs)return;lastJobs=key;
+  const had=document.activeElement?.dataset?.id;
+  $("jobs").replaceChildren(...d.jobs.map(j=>{
+    const b=el("button","job");b.type="button";b.dataset.id=j.id;b.setAttribute("aria-current",j.id===sel);
+    b.append(el("span","",j.title));
+    const s=el("span","sub");s.append(el("i",cls(j.state),j.state));s.append(live(j)&&j.step?", "+j.step:", "+j.mode);b.append(s);
+    b.onclick=()=>{sel=j.id;lastDetail="";tick()};return b}));
+  if(had)document.querySelector(`[data-id="${had}"]`)?.focus();
+  $("repos").replaceChildren(...d.repos.map(r=>{const o=el("option");o.value=r;return o}));
+}
+function detail(j){
+  const key=JSON.stringify(j)+(live(j)?Math.floor(Date.now()/5000):"");if(key===lastDetail)return;lastDetail=key;
+  const D=$("detail");D.replaceChildren(el("h2","",j.title));
+  const s=el("div","sub");s.append(el("i",cls(j.state),j.state));s.append(", "+j.mode+(j.changed?", "+j.changed:""));D.append(s);
+  const p=el("div","sub");p.append("in ",el("code","",j.repo));D.append(p);
+  if(j.dirty)D.append(el("div","sub","Uncommitted changes in that repo were not included."));
+  const acts=el("div","acts");
+  const act=(label,path,done)=>{const b=el("button","",label);b.onclick=async()=>{b.disabled=true;try{say((await api(path,{id:j.id})).message)}catch(e){say(e.message,true)}lastDetail="";tick()};acts.append(b)};
+  if(live(j))act("Stop","/api/cancel");
+  else if(j.mode!=="ask"&&!j.landed&&!j.discarded&&(j.state==="done"||j.state==="needs attention"))act("Merge into my branch","/api/land");
+  if(acts.childNodes.length)D.append(acts);
+  if(j.landed)D.append(el("div","sub","The result is in the folder above."));
+  for(const x of j.problems||[])D.append(el("div","failed",x));
+  if(j.error)D.append(el("div","failed",j.error));
+  if(j.answer)D.append(el("pre","",j.answer));
+  for(const r of j.runs){
+    const e=el("div","run");e.append(el("span",cls(r.state),r.state),el("span","",r.agent+": "+r.label),
+      el("span","num",[r.secs!=null?dur(r.secs):r.started?dur(Date.now()/1000-r.started):"",r.tokens_in?k(r.tokens_in+r.tokens_out)+" tokens":""].filter(Boolean).join(", ")));
+    if(r.now||r.error)e.append(el("span","now",r.now||r.error));D.append(e)}
+}
+async function tick(){
+  try{
+    const d=await api("/api/state");agents(d);
+    if(first&&!sel&&d.jobs.length)sel=d.jobs[0].id;first=false;list(d);
+    if(sel)detail(await api("/api/job?id="+encodeURIComponent(sel)));
+    else $("detail").replaceChildren(el("p","sub","Nothing launched yet. Jobs keep running if you close this page."));
+  }catch(e){say(e instanceof TypeError?"Page server is not running. Start it with: jump ui":e.message,true)}
+}
+$("f").onsubmit=async e=>{e.preventDefault();const b=$("go");b.disabled=true;
+  try{const r=await api("/api/go",{prompt:$("prompt").value,mode:$("mode").value,repo:$("repo").value.trim(),check:$("check").value.trim()});
+    sel=r.id;$("prompt").value="";say("Launched. You will get a notification when it ends.")}
+  catch(x){say(x.message,true)}b.disabled=false;tick()};
+$("prompt").onkeydown=e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey))$("f").requestSubmit()};
+async function start(){
+  const code=location.hash.slice(1);
+  if(code){history.replaceState(null,"","/");try{sessionStorage.setItem("jump",(await api("/api/hello",{code})).key)}catch(e){say(e.message,true)}}
+  tick()}
+start();setInterval(()=>{if(!document.hidden)tick()},2000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick()});
+</script>
+</body>
+</html>
